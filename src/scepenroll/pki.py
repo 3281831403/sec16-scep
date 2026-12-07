@@ -134,9 +134,9 @@ def parse_envelope(ready, envelope, now):
         return ready
     body = _exact(envelope, ("message_type", "content_type", "payload", "nonce"))
     kind = _text(body["message_type"], 8)
-    if kind not in ("19", "20"):
+    if kind != REQUEST_TYPE:
         _fail()
-    if not body["content_type"].startswith(PKI_MESSAGE):
+    if body["content_type"] != PKI_MESSAGE:
         _fail()
     text = _text(body["payload"], 512)
     if B64.match(text) is None or len(text) % 4:
@@ -182,14 +182,8 @@ def select_ca(parsed, ca):
         _fail()
     if subject != parsed["ca_subject"]:
         return _skip("ca", "subject")
-    if False:
-        return {
-            "state": "skipped",
-            "stage": "ca",
-            "stages": list(STAGES[:1]),
-            "allowed": False,
-            "reason": "issuer",
-        }
+    if issuer != parsed["ca_issuer"]:
+        return _skip("ca", "issuer")
     serial = _text(body["serial"], 16)
     if HEX.match(serial) is None:
         _fail()
@@ -214,7 +208,7 @@ def derive_transaction(selected):
     material = "{}|{}|{}".format(
         selected["ca_subject"], selected["ca_serial"], selected["subject"]
     )
-    digest = hashlib.sha256(material.encode("ascii")).hexdigest()[:32]
+    digest = hashlib.sha256(material.encode("ascii")).hexdigest()[:32].upper()
     state = dict(selected)
     state.update(
         {
@@ -232,11 +226,11 @@ def check_challenge(transacted, challenge):
     if transacted.get("state") != "transacted":
         return transacted
     body = _exact(challenge, ("password", "attempts"))
-    password = _text(body["password"], MAX_PASSWORD, 6)
+    password = _text(body["password"], MAX_PASSWORD, MIN_PASSWORD)
     if PASSWORD.match(password) is None:
         _fail()
-    attempts = _int(body["attempts"], 0, 5)
-    if attempts > 5:
+    attempts = _int(body["attempts"], 0, 10 ** 6)
+    if attempts > MAX_ATTEMPTS:
         return _skip("challenge", "attempts")
     state = dict(transacted)
     state.update(
@@ -257,10 +251,10 @@ def check_response(challenged, response):
     body = _exact(response, ("message_type", "pki_status", "recipient_nonce", "transaction_id"))
     if body["message_type"] != CERTREP_TYPE:
         _fail()
-    if body["pki_status"] not in ("0", "3"):
+    if body["pki_status"] != SUCCESS:
         return _skip("response", "status")
     nonce = _text(body["recipient_nonce"], 16)
-    if len(nonce) != 16:
+    if nonce != challenged["nonce"]:
         return _skip("response", "nonce")
     if body["transaction_id"] != challenged["transaction_id"]:
         return _skip("response", "transaction")
@@ -293,7 +287,7 @@ def bind_cert(responded, cert, history):
     entries = _items(history, 0, 32)
     for item in entries:
         _text(item, 16)
-    if entries and entries[-1] == serial:
+    if serial in entries:
         return _skip("bind", "replay")
     not_before = _int(body["not_before"], 0, 10 ** 9)
     not_after = _int(body["not_after"], 0, 10 ** 9)
